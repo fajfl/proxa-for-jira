@@ -1,0 +1,21 @@
+{
+  "name": "proxa-for-jira",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Forge app: let AI agents read Jira issues without seeing the secrets in them.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/kvs": "^2.1.4",
+    "@forge/react": "^12.6.1",
+    "@forge/resolver": "^2.0.2",
+    "@newmean-ai/pii": "1.7.3",
+    "react": "^18.3.1"
+  }
+}

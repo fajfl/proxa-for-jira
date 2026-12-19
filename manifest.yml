@@ -1,0 +1,268 @@
+modules:
+  rovo:mcp:
+    - key: proxa-mcp
+      name: Proxa safe context
+      tools:
+        - proxa-get-safe-issue
+        - proxa-search-safe-issues
+        - proxa-get-safe-page
+        - proxa-search-safe-pages
+        - proxa-redact-text
+        - proxa-save-reply-draft
+  rovo:agent:
+    - key: proxa-safe-triage-agent
+      name: Proxa Safe Triage
+      description: Triages Jira issues and Confluence pages with secrets and customer details replaced by placeholders, drafts customer replies, and helps clean up leaked credentials.
+      prompt: resource:agent-prompt;prompt.md
+      conversationStarters:
+        - Summarize an issue without exposing secrets
+        - Which recent issues contain leaked credentials?
+        - Check a Confluence runbook for pasted passwords
+        - Check my draft comment for secrets before I post it
+      skills:
+        - proxa-safe-context
+      actions:
+        - proxa-get-safe-issue
+        - proxa-search-safe-issues
+        - proxa-get-safe-page
+        - proxa-search-safe-pages
+        - proxa-redact-text
+        - proxa-mask-issue-secrets
+        - proxa-create-rotation-task
+        - proxa-save-reply-draft
+  rovo:skill:
+    - key: proxa-safe-context
+      source:
+        dir: skills/proxa-safe-context
+      dependencies:
+        tools:
+          - proxa-get-safe-issue
+          - proxa-search-safe-issues
+          - proxa-get-safe-page
+          - proxa-search-safe-pages
+          - proxa-redact-text
+          - proxa-mask-issue-secrets
+          - proxa-create-rotation-task
+          - proxa-save-reply-draft
+  action:
+    - key: proxa-get-safe-issue
+      name: Get a Jira issue with secrets removed
+      function: get-safe-issue
+      actionVerb: GET
+      description: >
+        Reads a Jira issue (fields, description, recent comments) with passwords, API keys, tokens, private keys
+        and customer details (names, phones, emails, ids, cards) replaced by placeholders. Use it instead of reading issues directly.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key or URL, for example DEV-128.
+    - key: proxa-search-safe-issues
+      name: Search Jira issues with secrets removed
+      function: search-safe-issues
+      actionVerb: GET
+      description: >
+        Runs a JQL search and returns issue keys, statuses and redacted summaries, with how many secret values
+        Proxa withheld from each. Use it to find issues that contain leaked credentials.
+      inputs:
+        jql:
+          title: JQL
+          type: string
+          required: false
+          description: A JQL query, for example "project = DEV order by updated DESC". Defaults to recently updated issues.
+        maxResults:
+          title: Max results
+          type: integer
+          required: false
+          description: How many issues to return, 1 to 25. Default 10.
+    - key: proxa-get-safe-page
+      name: Get a Confluence page with secrets removed
+      function: get-safe-page
+      actionVerb: GET
+      description: >
+        Reads a Confluence page and its footer comments with credentials and customer details replaced by placeholders.
+        Use it instead of reading pages directly.
+      inputs:
+        pageId:
+          title: Page id or URL
+          type: string
+          required: true
+          description: The numeric Confluence page id or the page URL.
+    - key: proxa-search-safe-pages
+      name: Search Confluence pages with secrets removed
+      function: search-safe-pages
+      actionVerb: GET
+      description: >
+        Runs a CQL search and returns page ids, titles and redacted excerpts. Use it to find runbooks or
+        how-to pages before reading one with proxa-get-safe-page.
+      inputs:
+        cql:
+          title: CQL
+          type: string
+          required: false
+          description: A CQL query, for example "space = OPS and text ~ database". Defaults to recently changed pages.
+        limit:
+          title: Max results
+          type: integer
+          required: false
+          description: How many pages to return, 1 to 25. Default 10.
+    - key: proxa-redact-text
+      name: Remove secrets from text
+      function: redact
+      actionVerb: GET
+      description: >
+        Returns a piece of text, such as a draft comment or log excerpt, with credentials and customer details replaced by placeholders.
+        Use it before posting or sharing text that might contain secrets.
+      inputs:
+        text:
+          title: Text
+          type: string
+          required: true
+          description: The text to check.
+    - key: proxa-mask-issue-secrets
+      name: Mask secrets in a Jira issue
+      function: mask-issue-secrets
+      actionVerb: UPDATE
+      description: >
+        Replaces credentials in a Jira issue's summary, description and comments with Proxa placeholders, using the
+        user's own edit permissions. Use only when the user asks to clean up that issue.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to clean up, for example DEV-128.
+    - key: proxa-create-rotation-task
+      name: Create a credential rotation task
+      function: create-rotation-task
+      actionVerb: CREATE
+      description: >
+        Creates a Jira task linked to an issue that lists which leaked credentials to rotate, by placeholder and
+        location only. Use when the user asks to track rotating the secrets found in an issue.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue whose credentials need rotating.
+    - key: proxa-save-reply-draft
+      name: Save a customer reply draft
+      function: save-reply-draft
+      actionVerb: CREATE
+      description: >
+        Hands a drafted customer reply back to the Proxa panel, where a support agent reviews it. Use it when a prompt
+        prepared by Proxa contains a request id. Keep placeholders like [NAME1] exactly as they are. Posts nothing to Jira.
+      inputs:
+        requestId:
+          title: Request id
+          type: string
+          required: true
+          description: The request id given in the prompt prepared by Proxa.
+        reply:
+          title: Reply
+          type: string
+          required: true
+          description: The full reply text with its placeholders unchanged.
+  jira:issuePanel:
+    - key: proxa-chat
+      resource: chat
+      resolver:
+        function: ui-resolver
+      render: native
+      title: Proxa - private AI replies
+      icon: resource:icons;proxa.svg
+    - key: proxa-issue-panel
+      resource: issue-panel
+      resolver:
+        function: ui-resolver
+      render: native
+      title: Proxa - what AI agents see
+      icon: resource:icons;proxa.svg
+  jira:globalPage:
+    - key: proxa-report
+      resource: report
+      resolver:
+        function: ui-resolver
+      render: native
+      title: Proxa exposure report
+      icon: resource:icons;proxa.svg
+  jira:adminPage:
+    - key: proxa-admin
+      resource: admin
+      resolver:
+        function: ui-resolver
+      render: native
+      title: Proxa
+  confluence:contentAction:
+    - key: proxa-page-action
+      resource: page-action
+      resolver:
+        function: ui-resolver
+      render: native
+      title: What AI agents see (Proxa)
+      viewportSize: large
+  scheduledTrigger:
+    - key: proxa-weekly-privacy
+      function: weekly-privacy
+      interval: week
+  function:
+    - key: weekly-privacy
+      handler: handlers.weeklyPrivacy
+    - key: get-safe-issue
+      handler: handlers.getSafeIssue
+    - key: search-safe-issues
+      handler: handlers.searchSafeIssues
+    - key: get-safe-page
+      handler: handlers.getSafePage
+    - key: search-safe-pages
+      handler: handlers.searchSafePages
+    - key: redact
+      handler: handlers.redactText
+    - key: mask-issue-secrets
+      handler: handlers.maskIssueSecrets
+    - key: create-rotation-task
+      handler: handlers.createRotationTask
+    - key: save-reply-draft
+      handler: handlers.saveReplyDraft
+    - key: ui-resolver
+      handler: resolvers/index.handler
+resources:
+  - key: chat
+    path: src/frontend/chat.jsx
+  - key: issue-panel
+    path: src/frontend/issue-panel.jsx
+  - key: report
+    path: src/frontend/report.jsx
+  - key: admin
+    path: src/frontend/admin.jsx
+  - key: page-action
+    path: src/frontend/page-action.jsx
+  - key: agent-prompt
+    path: resources/agent
+  - key: icons
+    path: resources/icons
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app
+    - report:personal-data
+    - read:page:confluence
+    - read:comment:confluence
+    - search:confluence
+app:
+  # One installation for both apps, so MCP tools and the Jira panel share storage.
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  runtime:
+    name: nodejs24.x
+    memoryMB: 1024
+    architecture: arm64
+  package:
+    extraFiles:
+      - models/pii-large/**/*
