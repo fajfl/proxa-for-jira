@@ -1,6 +1,8 @@
 // Tool logic shared by the Rovo MCP server, the Rovo agent and the UI. Pure: every dependency is passed in,
 // so the same code runs in Forge and in tests. Tools return text for agents and never throw.
 import { compilePolicy, DEFAULT_POLICY } from "./core/policy.js";
+import { applyPreference } from "./order-preference.js";
+import { ticketMasks, protect } from "./ticket-masks.js";
 import { hideCustomers } from "./core/customer-chat.js";
 import { redactText } from "./core/redact.js";
 import { proxaNotice, kindsLine } from "./core/render.js";
@@ -40,20 +42,24 @@ const fail = (what, e) => `Proxa could not ${what}: ${e?.message ?? e}`;
 export async function getSafeIssue(deps, payload) {
   const { policy, compiled } = await loadContext(deps);
   try {
-    const view = await jiraSrc.buildSafeIssue(await jiraSrc.fetchIssue(deps.jira, payload?.issueKey), compiled);
+    const data = await jiraSrc.fetchIssue(deps.jira, payload?.issueKey);
+    const view = await jiraSrc.buildSafeIssue(data, compiled);
+    const shared = await ticketMasks(deps.store, data.issue);
+    const rules = await applyPreference(deps.store, deps.actor, data.issue, shared, jiraSrc.renderIssueForAgent(view));
+    view.safe.summary = protect(view.safe.summary, rules);
     const seen = await recordSightings(deps.store, sightingsFrom(view.findings, { ref: view.safe.key, product: "jira", authors: view.authors }), policy);
     await audit(deps, policy, { tool: "get-safe-issue", product: "jira", target: view.safe.key, title: view.safe.summary, secretsWithheld: view.summary.secretsWithheld, byKind: view.summary.byKind, fingerprints: fps(view.summary), blocked: view.blocked });
-    return jiraSrc.renderIssueForAgent(view, { seen });
+    return protect(jiraSrc.renderIssueForAgent(view, { seen }), rules);
   } catch (e) { return fail("read the issue", e); }
 }
 
 export async function searchSafeIssues(deps, payload) {
   const { policy, compiled } = await loadContext(deps);
   try {
-    const rows = await jiraSrc.searchIssues(deps.jira, payload?.jql, payload?.maxResults, compiled);
+    const rows = await jiraSrc.searchIssues(deps.jira, payload?.jql, payload?.maxResults, compiled, deps.store, deps.actor);
     const withheld = rows.reduce((n, r) => n + r.secretsWithheld, 0);
     await recordSightings(deps.store, rows.flatMap((r) => r.sightings), policy);
-    await audit(deps, policy, { tool: "search-safe-issues", product: "jira", target: `JQL: ${String(payload?.jql ?? "(recent)").slice(0, 200)}`, title: `${rows.length} issue(s)`, secretsWithheld: withheld, byKind: {} });
+    await audit(deps, policy, { tool: "search-safe-issues", product: "jira", target: "Jira search", title: `${rows.length} issue(s)`, secretsWithheld: withheld, byKind: {} });
     if (!rows.length) return "No issues matched.";
     const lines = rows.map((r) => `${r.key} [${r.status ?? "-"}] ${r.summary}${r.secretsWithheld ? ` (Proxa withheld ${r.secretsWithheld} secret value(s): ${kindsLine(r.byKind)})` : ""}`);
     const shared = sharedCredentials(rows.map((r) => ({ ref: r.key, credentials: r.credentials })));

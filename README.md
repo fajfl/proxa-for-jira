@@ -8,11 +8,16 @@ confirm before anything is posted.
 
 ## The flow
 
-1. **Preview:** the panel "Proxa - private AI replies" shows the real ticket and the AI's version side by side with one switch.
-   Anything detection missed can be hidden by hand.
-2. **Draft:** Ask Rovo, an MCP client, or copy the text into another AI.
-3. **Restore:** real details return. Passwords and keys never do. Cards, IDs and accounts return as their last four characters.
-4. **Change or send:** ask for another round, or confirm and post as a reply or an internal note.
+1. **Preview** the masked ticket in the Proxa panel. Switch to the original to check for missed details.
+2. **Hide it** saves a selection for that issue. Future reads through Proxa in the same installation apply the mask, including MCP reads by another user. Jira retains the original.
+3. **Choose a draft path.** On protected tickets, prepare a masked copy for manual paste or choose **Use MCP draft return**. Copy the masked prompt and request ID to an assistant without independent Jira access. Ask Rovo is available only on eligible, unprotected tickets.
+4. **Review** the draft in Jira. The panel restores names and limits cards, IDs and accounts to their last four characters. Detected passwords and keys stay hidden. Only a human can confirm posting in the panel.
+
+## Try the second read
+
+Use a fictional issue titled `Refund for order 48213 has not arrived`. Read it with `proxa-get-safe-issue`, then select **Hide it** for `48213` in the Jira panel. Read the same issue again through Proxa. The MCP summary now shows `[HIDDEN]`. The panel can use a restorable placeholder such as `[OTHER1]` for review. The MCP tools cannot reverse it.
+
+Under **My masking preferences**, try `Hide order numbers, but keep refunds`. Confirm the suggested category to apply it to your future tickets in this project. Seven categories support labeled formats in English and Chinese. A keep instruction never removes an existing mask. Turning off a personal default leaves ticket-specific masks in place.
 
 ## Surfaces
 
@@ -30,7 +35,7 @@ confirm before anything is posted.
 
 Forge storage only, no egress. For a reply: a request id, the ticket key, the account id, a hash of the masked text and the AI's draft
 with placeholders, for one day. The map between placeholders and people is rebuilt from the ticket each time and never stored or logged.
-For credentials: keyed fingerprints (HMAC-SHA256), places and dates, never values.
+Credential tracking stores keyed fingerprints, places and dates. Separately, **Hide it** and **Hide suggestions** save selected text in Forge secret storage by issue. These selections have no automatic expiry or in-app removal. Use fictional data for the demo. Personal preferences store category IDs, account ID and update time, without the instruction or example.
 The AI access log keeps the user's account id, tool, ticket and counts (90 days by default, 1 to 365). Once a week Proxa reports the account ids it stores to Atlassian and erases closed accounts. Full policy: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 
@@ -38,7 +43,7 @@ The AI access log keeps the user's account id, tool, ticket and counts (90 days 
 
 ![Masked ticket preview in Jira](media/02-Preview.jpg)
 
-Jira ticket → Forge detection and manual review → masked prompt → MCP or Rovo draft → Jira review → human confirmation
+Jira ticket → Forge detection and manual review → masked prompt → draft → Jira review → human confirmation
 
 The panel rebuilds the mapping from the original ticket. The AI can draft a response without needing a tool to look up the customer behind a placeholder.
 

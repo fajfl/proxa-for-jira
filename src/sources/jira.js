@@ -1,3 +1,5 @@
+import { applyPreference } from "../order-preference.js";
+import { ticketMasks, protect } from "../ticket-masks.js";
 import { adfToText, mentionNames } from "../core/adf.js";
 import { hideCustomers } from "../core/customer-chat.js";
 import { maskAdf } from "../core/adf-mask.js";
@@ -93,7 +95,7 @@ export function renderIssueForAgent({ safe, summary, blocked }, { seen } = {}) {
 }
 
 /** Agent search: redacted summaries plus how many secrets each issue holds (summary, description and comments). */
-export async function searchIssues(jira, jql, maxResults = 10, compiled) {
+export async function searchIssues(jira, jql, maxResults = 10, compiled, store, actor) {
   const limit = clamp(maxResults, 1, 25, 10);
   const res = await jira.postJson("/rest/api/3/search/jql", {
     jql: String(jql ?? "").trim() || "order by updated DESC",
@@ -105,7 +107,11 @@ export async function searchIssues(jira, jql, maxResults = 10, compiled) {
   // One pass over all summaries, so [NAME1] is the same person in every row. The bodies are read only to learn who introduces themselves there.
   const bodies = issues.flatMap((i) => [i.fields?.description, ...(i.fields?.comment?.comments ?? []).map((c) => c.body)]).map(adfToText);
   const { texts } = await hideCustomers([...rows.map((r) => r.summary), ...bodies], issues.flatMap((i) => peopleOn(i, i.fields?.comment?.comments)));
-  return rows.map((r, i) => ({ ...r, summary: texts[i] }));
+  return Promise.all(rows.map(async (r, i) => {
+    const rules = await applyPreference(store, actor, issues[i], await ticketMasks(store, issues[i]), texts[i]);
+    if (!rules.manual.length && !rules.withheld.length) return { ...r, summary: texts[i] };
+    return { ...r, key: protect(r.key, rules), status: protect(r.status ?? "-", rules), summary: protect(texts[i], rules), credentials: [] };
+  }));
 }
 
 /** Exposure report: one page of a JQL scan. Rows carry counts and redacted summaries only. */

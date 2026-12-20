@@ -1,5 +1,7 @@
 // One resolver for every UI Kit module: Jira issue panel, Proxa exposure report (global page),
 // Proxa admin page and the Confluence "What AI sees" byline action.
+import { applyPreference } from "../order-preference.js";
+import { ticketMasks, protect } from "../ticket-masks.js";
 import resolverModule from "@forge/resolver";
 import { forgeJira, forgeConfluence, isJiraAdmin } from "../platform/forge-api.js";
 import { createStore, forgeKv } from "../platform/store.js";
@@ -26,9 +28,12 @@ const panelFindings = (findings, seen) => findings.map(({ field, kind, rule, pla
 resolver.define("issueView", async ({ context }) => {
   const key = context?.extension?.issue?.key;
   const { policy, compiled: c } = await loadCtx();
-  const view = await jiraSrc.buildSafeIssue(await jiraSrc.fetchIssue(forgeJira(), key), c);
+  const data = await jiraSrc.fetchIssue(forgeJira(), key);
+  const shared = await ticketMasks(await store(), data.issue);
+  const view = await jiraSrc.buildSafeIssue(data, c);
+  const rules = await applyPreference(await store(), context.accountId, data.issue, shared, jiraSrc.renderIssueForAgent(view));
   const seen = await recordSightings(await store(), sightingsFrom(view.findings, { ref: view.safe.key, product: "jira", authors: view.authors }), policy);
-  return { key, summary: view.summary, blocked: view.blocked, findings: panelFindings(view.findings, seen), agentText: jiraSrc.renderIssueForAgent(view, { seen }) };
+  return { key, summary: view.summary, blocked: view.blocked, findings: panelFindings(view.findings, seen), agentText: protect(jiraSrc.renderIssueForAgent(view, { seen }), rules) };
 });
 
 resolver.define("maskIssue", async ({ payload, context }) => {
@@ -56,8 +61,8 @@ resolver.define("createRotation", async ({ context }) => {
 const chatDeps = async (context) => ({ jira: forgeJira(), store: await store(), actor: context?.accountId ?? null, via: "panel" });
 const issueKeyOf = (context) => context?.extension?.issue?.key;
 resolver.define("chatOpen", async ({ context }) => support.openChat(await chatDeps(context), issueKeyOf(context)));
-resolver.define("chatPreview", async ({ payload, context }) => support.previewChat(await chatDeps(context), payload?.chat));
-resolver.define("chatStart", async ({ payload, context }) => support.startChat(await chatDeps(context), issueKeyOf(context), payload?.chat));
+resolver.define("chatPreview", async ({ payload, context }) => support.previewChat(await chatDeps(context), payload?.chat, issueKeyOf(context), payload?.orderMask));
+resolver.define("chatStart", async ({ payload, context }) => support.startChat(await chatDeps(context), issueKeyOf(context), payload?.chat, payload?.allowMcp === true));
 resolver.define("chatReply", async ({ payload, context }) => support.readReply(await chatDeps(context), issueKeyOf(context), payload));
 resolver.define("chatPost", async ({ payload, context }) => support.postReply(await chatDeps(context), issueKeyOf(context), payload));
 

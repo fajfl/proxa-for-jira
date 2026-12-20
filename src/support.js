@@ -6,6 +6,8 @@ import { adfToText } from "./core/adf.js";
 import { buildPrompt, findPlaceholders, maskConversation, restore } from "./core/customer-chat.js";
 import { clip, findPersonal } from "./core/pii-model.js";
 import { fetchIssue, normalizeIssueKey, peopleOn } from "./sources/jira.js";
+import { applyPreference } from "./order-preference.js";
+import { ticketMasks, protect } from "./ticket-masks.js";
 import { audit, loadContext } from "./tools.js";
 
 const MAX_INPUT = 100_000, MAX_DRAFT = 20_000, MAX_CONTEXT = 12_000;
@@ -26,7 +28,17 @@ export async function openChat(deps, issueKey) {
   };
 }
 
-async function maskChat(deps, chat) {
+async function maskChat(deps, chat, key, save = false, choice) {
+  let preferences = {};
+  let protectedTicket = false;
+  if (key) {
+    const issue = await deps.jira.getJson('/rest/api/3/issue/' + normalizeIssueKey(key) + '?fields=summary');
+    const shared = await ticketMasks(deps.store, issue, save ? chat : null);
+    const rules = await applyPreference(deps.store, deps.actor, issue, shared, [chat?.context, chat?.question, chat?.draft].join("\n"), choice);
+    preferences = { categories: rules.categories, orderMask: rules.enabled, suggestOrderMask: rules.suggested, matched: rules.matched };
+    protectedTicket = !!(rules.categories.length || rules.manual.length || rules.withheld.length || chat?.manual?.length || chat?.withheld?.length);
+    chat = { ...chat, manual: [...new Set([...rules.manual, ...list(chat?.manual)])], withheld: [...new Set([...rules.withheld, ...list(chat?.withheld)])] };
+  }
   const { policy, compiled } = await loadContext(deps);
   const texts = [String(chat?.context ?? ""), String(chat?.question ?? ""), String(chat?.draft ?? "")];
   if (texts.join("").length > MAX_INPUT) throw new Error("This ticket is too long for Proxa to mask. Shorten the text.");
@@ -35,6 +47,8 @@ async function maskChat(deps, chat) {
   texts.splice(0, 3, context0, question, draft);
   const candidates = new Set();
   const m = maskConversation(texts, { compiled, personal: await findPersonal(texts, candidates), names: list(chat?.names), manual: list(chat?.manual), withheld: list(chat?.withheld) });
+  // Catch literal selections embedded in longer IDs that token-boundary rules skip.
+  if (protectedTicket) m.texts = m.texts.map(text => protect(text, chat));
   // Cut after masking: cutting first could split a phone number or key so that it is no longer recognized.
   const context = m.texts[0].length > MAX_CONTEXT ? `${m.texts[0].slice(0, MAX_CONTEXT)}\n(ticket shortened)` : m.texts[0];
   const visible = [context, m.texts[1], m.texts[2]].join("\n").replace(/\[[A-Z_]+(?::[A-Z_]+#)?\d+\]/g, "");
@@ -46,27 +60,28 @@ async function maskChat(deps, chat) {
     return visible.split(value).slice(0, -1).some(part =>
       /password|passcode|patient|member|account|credential|密碼|帳號|證號|病歷/i.test(part.slice(-36)));
   }).slice(0, 5);
-  return { m, policy, context, review, question: m.texts[1], draft: m.texts[2], blocked: Boolean(compiled.blockOnPrivateKey && m.items.some((i) => i.kind === "PRIVATE_KEY")) };
+  return { m, policy, context, review, preferences, protectedTicket, question: m.texts[1], draft: m.texts[2], blocked: Boolean(compiled.blockOnPrivateKey && m.items.some((i) => i.kind === "PRIVATE_KEY")) };
 }
 
-export async function previewChat(deps, chat) {
-  const { m, context, question, draft, blocked, review } = await maskChat(deps, chat);
+export async function previewChat(deps, chat, key, choice) {
+  const { m, context, question, draft, blocked, review, protectedTicket, preferences } = await maskChat(deps, chat, key, true, choice);
   // The support agent can already read the ticket, so the panel may show what each placeholder comes back as.
   const items = m.items.map((i) => ({ ...i, comesBackAs: m.values.get(i.placeholder) ?? null }));
-  return { context, question, draft, items, blocked, review };
+  return { ...preferences, context, question, draft, items, blocked, review, protectedTicket };
 }
 
 /** Creates the request and returns the masked prompt. Nothing is sent to an AI from here. */
-export async function startChat(deps, issueKey, chat) {
-  const { m, policy, context, question, draft, blocked } = await maskChat(deps, chat);
+export async function startChat(deps, issueKey, chat, allowMcp = false) {
+  const { m, policy, context, question, draft, blocked, protectedTicket } = await maskChat(deps, chat, issueKey);
   if (blocked) throw new Error("This ticket contains a private key. Remove and rotate it before using AI on this ticket.");
   if (!question.trim()) throw new Error("Write what the reply should do first.");
   const key = normalizeIssueKey(issueKey), requestId = randomBytes(16).toString("hex");
-  await deps.store.saveChat(requestId, { issueKey: key, actor: deps.actor ?? null, hash: hash(m.texts), draft: null, version: 0 });
+  const copyOnly = protectedTicket && allowMcp !== true;
+  await deps.store.saveChat(requestId, { copyOnly, protectedTicket, issueKey: key, actor: deps.actor ?? null, hash: hash(m.texts), draft: null, version: 0 });
   const byKind = {};
   for (const i of m.items) byKind[i.kind] = (byKind[i.kind] ?? 0) + 1;
   await audit(deps, policy, { tool: "support-chat", product: "jira", target: key, title: "masked ticket prepared for an AI reply", secretsWithheld: m.items.length, byKind });
-  return { requestId, prompt: buildPrompt({ context, question, draft, requestId }) };
+  return { requestId, protectedTicket, copyOnly, prompt: buildPrompt({ context, question, draft, requestId: copyOnly ? null : requestId }) };
 }
 
 async function ownRequest(deps, requestId) {
@@ -81,10 +96,12 @@ async function ownRequest(deps, requestId) {
 export async function saveReplyDraft(deps, payload) {
   try {
     const { id, req } = await ownRequest(deps, payload?.requestId);
+    if (req.copyOnly) return "This request only accepts a pasted reply. Nothing was saved.";
     const draft = String(payload?.reply ?? "").trim();
     if (!draft) return "The reply is empty. Nothing was saved.";
     if (draft.length > MAX_DRAFT) return `The reply is too long (limit ${MAX_DRAFT} characters). Nothing was saved.`;
     await deps.store.saveChat(id, { ...req, draft, version: req.version + 1 });
+    if (req.protectedTicket) return "Draft saved for review. Nothing was posted.";
     return `Draft saved for ${req.issueKey}. The support agent can now review it in the Proxa panel. Nothing was posted to the ticket.`;
   } catch (e) { return `Proxa could not save the draft: ${e?.message ?? e}`; }
 }
@@ -95,7 +112,7 @@ export async function readReply(deps, issueKey, { requestId, chat, pasted, after
   if (req.issueKey !== normalizeIssueKey(issueKey)) throw new Error("This reply belongs to another ticket.");
   const aiText = pasted ?? (req.version > after ? req.draft : null);
   if (!aiText) return { ready: false };
-  const { m } = await maskChat(deps, chat);
+  const { m } = await maskChat(deps, chat, issueKey);
   // Other text or a changed policy would number people differently and could put the wrong person in the reply.
   if (hash(m.texts) !== req.hash) throw new Error("The ticket text or Proxa settings changed since this request. Start again.");
   const { text, unknown } = restore(String(aiText).slice(0, MAX_DRAFT), m);

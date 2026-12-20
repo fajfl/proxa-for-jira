@@ -96,12 +96,12 @@ test("every agent read is logged with counts and no values", async () => {
   assert.deepEqual(leaks(JSON.stringify(entries)), []);
 });
 
-test("audit can be turned off, and a broken store never breaks a tool", async () => {
+test("audit can be turned off, and unavailable mask storage blocks Jira reads", async () => {
   const off = makeDeps({ issues: [DEV_128], policy: { auditAgentReads: false } });
   await tools.getSafeIssue(off, { issueKey: "DEV-128" });
   assert.equal((await off.store.listAudit()).entries.length, 0);
 
   const broken = makeDeps({ issues: [DEV_128] });
   broken.store = { getPolicy: async () => { throw new Error("kvs down"); }, appendAudit: async () => { throw new Error("kvs down"); } };
-  assert.match(await tools.getSafeIssue(broken, { issueKey: "DEV-128" }), /^DEV-128: /);
+  assert.match(await tools.getSafeIssue(broken, { issueKey: "DEV-128" }), /Cannot verify shared masks/);
 });

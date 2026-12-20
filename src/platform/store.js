@@ -1,9 +1,10 @@
 // Policy and AI-access log, kept in the app's own Forge storage on Atlassian's side.
 // `kv` adapter: { get(key), set(key, value, ttlDays?), list(prefix, limit, cursor) -> {results:[{key,value}], nextCursor},
 //                 delete(key), getSecret(key), setSecret(key, value) }.
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { DEFAULT_POLICY, validatePolicy } from "../core/policy.js";
 
+const prefKey = (actor, project) => "orderpref:" + createHash("sha256").update(JSON.stringify([actor, project])).digest("hex");
 const POLICY_KEY = "policy";
 const FP_KEY_SECRET = "fingerprint-key";
 const FP_PREFIX = "fp:";
@@ -16,6 +17,15 @@ const MAX_TS = 9_999_999_999_999;
 export function createStore(kv) {
   let lastTs = 0; // keeps entries written in the same millisecond in order
   return {
+    async readCategories(actor, project) {
+      const pref = await kv.get(prefKey(actor, project));
+      return pref?.categories ?? (pref?.enabled ? ["order"] : []);
+    },
+    async setCategories(actor, project, categories) {
+      const key = prefKey(actor, project);
+      if (categories.length) await kv.set(key, { actor, categories, at: new Date().toISOString() });
+      else await kv.delete(key);
+    },
     async getPolicy() {
       const stored = await kv.get(POLICY_KEY);
       if (!stored) return { ...DEFAULT_POLICY };
@@ -70,6 +80,9 @@ export function createStore(kv) {
       return out;
     },
     /** One support-chat request: hash of the masked text and the AI's draft with placeholders. Never real customer data from Proxa. */
+    // Append-only secret slots. Conditional writes prevent concurrent agents losing a rule.
+    readMaskSlot: (ref, i) => kv.getSecret('mask:v1:' + ref + ':' + i),
+    addMaskSlot: (ref, i, rules) => kv.setSecret('mask:v1:' + ref + ':' + i, rules, { keyPolicy: 'FAIL_IF_EXISTS' }),
     getChat: (id) => kv.get(CHAT_PREFIX + id),
     saveChat: (id, request) => kv.set(CHAT_PREFIX + id, request, CHAT_DAYS),
     /** Admin view: credentials seen in more than one item, most widespread first. */
@@ -91,7 +104,7 @@ export function createStore(kv) {
       const stored = await kv.get(POLICY_KEY);
       note(stored?.updatedBy, stored?.updatedAt);
       const records = [];
-      for (const prefix of [AUDIT_PREFIX, CHAT_PREFIX, FP_PREFIX]) {
+      for (const prefix of [AUDIT_PREFIX, CHAT_PREFIX, FP_PREFIX, "orderpref:"]) {
         let cursor;
         do {
           const res = await kv.list(prefix, 100, cursor);
@@ -132,7 +145,7 @@ export async function forgeKv() {
     get: (key) => kvs.get(key),
     delete: (key) => kvs.delete(key),
     getSecret: (key) => kvs.getSecret(key),
-    setSecret: (key, value) => kvs.setSecret(key, value),
+    setSecret: (key, value, opts) => kvs.setSecret(key, value, opts),
     set: (key, value, ttlDays) => (ttlDays ? kvs.set(key, value, { ttl: { value: ttlDays, unit: "DAYS" } }) : kvs.set(key, value)),
     async list(prefix, limit, cursor) {
       let q = kvs.query().where("key", WhereConditions.beginsWith(prefix)).limit(limit);
@@ -150,7 +163,9 @@ export function memoryKv() {
     async get(key) { return map.get(key); },
     async delete(key) { map.delete(key); },
     async getSecret(key) { return map.get(`secret:${key}`); },
-    async setSecret(key, value) { map.set(`secret:${key}`, value); },
+    async setSecret(key, value, opts) {
+      if (opts?.keyPolicy === "FAIL_IF_EXISTS" && map.has("secret:" + key)) throw new Error("Conflict");
+      map.set(`secret:${key}`, value); },
     async set(key, value) { map.set(key, structuredClone(value)); },
     async list(prefix, limit, cursor) {
       const keys = [...map.keys()].filter((k) => k.startsWith(prefix)).sort();

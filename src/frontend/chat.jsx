@@ -1,3 +1,4 @@
+import { labels, suggestCategories } from "../core/preferences.js";
 import React, { useEffect, useState } from "react";
 import ForgeReconciler, {
   Stack, Inline, Text, Strong, Heading, SectionMessage, Toggle, Label, CodeBlock, Spinner, Button, ButtonGroup, LoadingButton,
@@ -22,6 +23,9 @@ const Placeholders = ({ items }) => (
 );
 
 function App() {
+  const [editing, setEditing] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const proposed = suggestCategories(instruction);
   const [ticket, setTicket] = useState(null);
   const [hasRovo, setHasRovo] = useState(false);
   const [question, setQuestion] = useState(FIRST_TASK);
@@ -55,7 +59,7 @@ function App() {
 
   // An AI that can call the Proxa tool hands its draft back by itself. Later versions are offered, so edits are never overwritten.
   useEffect(() => {
-    if (!request || answer) return undefined;
+    if (!request || request.copyOnly || answer) return undefined;
     let live = true;
     const t = setInterval(() => {
       invoke("chatReply", { requestId: request.requestId, chat: request.chat })
@@ -69,10 +73,11 @@ function App() {
   if (!ticket) return <Spinner label="Opening this ticket" />;
 
   const chat = { context: ticket.context, names: ticket.names, question, manual, withheld, draft };
-  const check = (next = chat) => run("preview", async () => {
+  const check = (next = chat, orderMask) => run("preview", async () => {
     setPreview(null);
     setShowReal(false);
-    setPreview(await invoke("chatPreview", { chat: next }));
+    setPreview(await invoke("chatPreview", { chat: next, orderMask }));
+    setEditing(false); setInstruction("");
   });
   const hideSuggestions = () => {
     const next = [...new Set([...withheld, ...preview.review])];
@@ -84,8 +89,9 @@ function App() {
     setManual(next); setMissed("");
     check({ ...chat, manual: next });
   };
-  const start = (withRovo) => run(withRovo ? "rovo" : "copy", async () => {
-    const r = await invoke("chatStart", { chat });
+  const start = (withRovo, allowMcp = false) => run(withRovo ? "rovo" : "copy", async () => {
+    const r = await invoke("chatStart", { chat, allowMcp });
+    if (withRovo && r.protectedTicket) throw new Error("This ticket has shared masks. Preview again and use a separate AI without Jira access.");
     setRequest({ ...r, chat }); setShowPrompt(!withRovo);
     if (withRovo) await rovo.open({ ...AGENT, prompt: r.prompt });
   });
@@ -137,21 +143,46 @@ function App() {
             </SectionMessage>
           )}
           <Text>Check for missed names, passwords and personal details before sharing.</Text>
+          <Text>{preview.protectedTicket ? "Proxa masks are active for this ticket. Other Jira tools can still read the original. Use a separate AI without Jira access." : "Hide it saves the selected text in Forge secret storage for future Proxa reads of this ticket."}</Text>
+          {(preview.suggestOrderMask || preview.orderMask) && (
+            <Inline space="space.100" alignBlock="center">
+              <Toggle id="mask-orders" isChecked={preview.orderMask} isDisabled={Boolean(busy)} onChange={() => check(chat, !preview.orderMask)} />
+              <Label labelFor="mask-orders">Always hide labeled order numbers for me in this project</Label>
+            </Inline>
+          )}
+          <Button appearance="subtle" onClick={() => { setEditing(!editing); setInstruction(""); }}>
+            {editing ? "Cancel" : "My masking preferences"}
+          </Button>
+          {!!preview.categories?.length && <Text>My project defaults: {preview.categories.map(c => labels[c]).join(", ")}. {preview.matched ? `${preview.matched} matching values found.` : "No labeled matches. Check the preview for unlabeled values."}</Text>}
+          {editing && (
+            <Stack space="space.100">
+              <Label labelFor="preference">What should Proxa hide? Use categories only, without customer data.</Label>
+              <Textfield id="preference" value={instruction} onChange={e => setInstruction(e.target.value)} />
+              <Text>Try “Hide supplier quotes, but keep refunds”. Only matching labels are added. Existing masks always apply.</Text>
+              <Text>Supported labels: {Object.values(labels).join(", ")}. Check for other formats before sharing.</Text>
+              {!!instruction.trim() && !proposed.length && <Text>No clear match. Nothing will change.</Text>}
+              {!!proposed.length && <Button isDisabled={!!busy} onClick={() => check(chat, [...new Set([...preview.categories, ...proposed])])}>Always hide: {proposed.map(c => labels[c]).join(", ")}</Button>}
+              {preview.categories.map(c => <Button key={c} isDisabled={!!busy} onClick={() => check(chat, preview.categories.filter(id => id !== c))}>Remove preference: {labels[c]}</Button>)}
+            </Stack>
+          )}
           <Label labelFor="missed">Still see something private? Copy it here to hide it.</Label>
           <Inline space="space.100">
             <Textfield id="missed" value={missed} onChange={(e) => setMissed(e.target.value)} />
             <Button isDisabled={missed.trim().length < 2 || Boolean(busy)} onClick={addMissed}>Hide it</Button>
           </Inline>
+          {missed.trim() && <Text>Choose Hide it or clear the field before continuing.</Text>}
           <ButtonGroup label="Ask an AI">
-            {hasRovo && <LoadingButton appearance="primary" isLoading={busy === "rovo"} isDisabled={preview.blocked || Boolean(busy)} onClick={() => start(true)}>Ask Rovo</LoadingButton>}
-            <LoadingButton appearance={hasRovo ? "default" : "primary"} isLoading={busy === "copy"} isDisabled={preview.blocked || Boolean(busy)} onClick={() => start(false)}>Use another AI</LoadingButton>
+            {hasRovo && !preview.protectedTicket && <LoadingButton appearance="primary" isLoading={busy === "rovo"} isDisabled={editing || preview.blocked || !!missed.trim() || Boolean(busy)} onClick={() => start(true)}>Ask Rovo</LoadingButton>}
+            <LoadingButton appearance={hasRovo && !preview.protectedTicket ? "default" : "primary"} isLoading={busy === "copy"} isDisabled={editing || preview.blocked || !!missed.trim() || Boolean(busy)} onClick={() => start(false)}>{preview.protectedTicket ? "Prepare masked copy" : "Use another AI"}</LoadingButton>
+            {preview.protectedTicket && <Button isDisabled={editing || preview.blocked || !!missed.trim() || Boolean(busy)} onClick={() => start(false, true)}>Use MCP draft return</Button>}
           </ButtonGroup>
         </Stack>
       )}
 
       {request && !answer && (
         <Stack space="space.150">
-          <Inline space="space.100" alignBlock="center"><Spinner size="small" label="Waiting for the draft" /><Text>Waiting for the draft. It appears here when the AI saves it with the Proxa tool.</Text></Inline>
+          {request.copyOnly ? <Text>Copy the masked text into a fresh chat without Jira access. Paste the draft below.</Text> :
+          <Inline space="space.100" alignBlock="center"><Spinner size="small" label="Waiting for the draft" /><Text>Waiting for the draft. It appears here when the AI saves it with the Proxa tool.</Text></Inline>}
           <Inline space="space.100" alignBlock="center">
             <Toggle id="show-prompt" isChecked={showPrompt} onChange={() => setShowPrompt(!showPrompt)} />
             <Label labelFor="show-prompt">Show the text to copy into your AI</Label>
@@ -181,7 +212,7 @@ function App() {
           <ButtonGroup label="Post the reply">
             <Button appearance="primary" isDisabled={!reply.trim() || Boolean(busy)} onClick={() => setConfirm("reply")}>{ticket.isServiceDesk ? "Reply to customer" : "Add as comment"}</Button>
             {ticket.isServiceDesk && <Button isDisabled={!reply.trim() || Boolean(busy)} onClick={() => setConfirm("internal")}>Add internal note</Button>}
-            <LoadingButton appearance="subtle" isLoading={busy === "newer"} isDisabled={Boolean(busy)} onClick={checkNewer}>Get newer draft</LoadingButton>
+            {!request.copyOnly && <LoadingButton appearance="subtle" isLoading={busy === "newer"} isDisabled={Boolean(busy)} onClick={checkNewer}>Get newer draft</LoadingButton>}
             <Button appearance="subtle" isDisabled={!reply.trim() || Boolean(busy)} onClick={() => startRound(reply, "")}>Ask for a change</Button>
             <Button appearance="subtle" onClick={reset}>Start over</Button>
           </ButtonGroup>
